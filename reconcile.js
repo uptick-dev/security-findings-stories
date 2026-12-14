@@ -7,6 +7,7 @@
  * Stories go to Shortcut rather than GitHub Issues so the dev team keeps one place to look.
  *
  * Stories are matched on `external_id`, which Shortcut provides for exactly this, so a title that moves with a version or severity does not orphan its story.
+ * Only a story that is not completed is matched: a finding that outlives its completed story gets a new one, so the finished story keeps the title and pull request it was closed with.
  *
  * Usage: node reconcile.js <findings.jsonl>
  *
@@ -115,14 +116,23 @@ async function activeIteration(fetchImpl, token, teamId) {
   return mine[0] || started[0] || null;
 }
 
-function doneStateIds(workflows) {
+function stateIds(workflows, type) {
   const ids = new Set();
   for (const workflow of workflows || []) {
     for (const state of workflow.states || []) {
-      if (state.type === "done") ids.add(state.id);
+      if (state.type === type) ids.add(state.id);
     }
   }
   return ids;
+}
+
+/** Tells whoever is working on a story that its text moved under them, which the story's own history does not make obvious. */
+function changeComment(current, patch, runUrl) {
+  const lines = ["This story was rewritten after work on it began, because the finding changed."];
+  if (patch.name) lines.push(`Title: "${current.name}" → "${patch.name}"`);
+  if (patch.description) lines.push("The description changed.");
+  if (runUrl) lines.push(`Run: ${runUrl}`);
+  return lines.join("\n");
 }
 
 async function reconcile({ findings, token, label, closeResolved, maxNew, runUrl, teamId, bugPrefixes = [], fetchImpl }) {
@@ -133,15 +143,20 @@ async function reconcile({ findings, token, label, closeResolved, maxNew, runUrl
     teamWorkflowId(fetchImpl, token, teamId),
   ]);
 
-  const done = doneStateIds(workflows);
+  const done = stateIds(workflows, "done");
+  const started = stateIds(workflows, "started");
+
+  // A completed story is never matched, so it is never rewritten or reopened.
+  // Completed and open stories can then share a key, and the newest open one is the finding's story.
   const managed = new Map();
   for (const story of stories) {
-    if (story.external_id && story.external_id.startsWith(KEY_PREFIX)) {
-      managed.set(story.external_id.slice(KEY_PREFIX.length), story);
-    }
+    if (!story.external_id || !story.external_id.startsWith(KEY_PREFIX)) continue;
+    if (done.has(story.workflow_state_id)) continue;
+    const key = story.external_id.slice(KEY_PREFIX.length);
+    const other = managed.get(key);
+    if (!other || story.id > other.id) managed.set(key, story);
   }
 
-  // Reopening into the first unstarted state of the story's own workflow keeps a recurrence on the same story instead of creating a duplicate.
   const unstartedFor = (workflowId) => {
     const workflow = (workflows || []).find((w) => w.id === workflowId) || (workflows || [])[0];
     const state = (workflow?.states || []).find((s) => s.type === "unstarted");
@@ -154,7 +169,7 @@ async function reconcile({ findings, token, label, closeResolved, maxNew, runUrl
     throw new Error("no unstarted workflow state is available to create stories in");
   }
 
-  const result = { outstanding: findings.length, created: 0, updated: 0, unchanged: 0, reopened: 0, closed: 0, deferred: 0 };
+  const result = { outstanding: findings.length, created: 0, updated: 0, unchanged: 0, commented: 0, closed: 0, deferred: 0 };
 
   for (const finding of findings) {
     const description = renderDescription(finding, runUrl);
@@ -166,18 +181,18 @@ async function reconcile({ findings, token, label, closeResolved, maxNew, runUrl
       const patch = {};
       if (canonical(current.description) !== canonical(description)) patch.description = description;
       if (current.name !== finding.title) patch.name = finding.title;
-      if (done.has(current.workflow_state_id)) {
-        // The finding came back after the story was closed.
-        const reopen = unstartedFor(current.workflow_id);
-        if (reopen) patch.workflow_state_id = reopen;
-        if (iteration) patch.iteration_id = iteration.id;
-      }
       if (Object.keys(patch).length === 0) {
         result.unchanged += 1;
       } else {
         await api(fetchImpl, token, "PUT", `/stories/${existing.id}`, patch);
-        if (patch.workflow_state_id) result.reopened += 1;
-        else result.updated += 1;
+        result.updated += 1;
+        // Someone has started on the old text, or opened a pull request against it.
+        if (started.has(current.workflow_state_id) || (current.pull_requests || []).length > 0) {
+          await api(fetchImpl, token, "POST", `/stories/${existing.id}/comments`, {
+            text: changeComment(current, patch, runUrl),
+          });
+          result.commented += 1;
+        }
       }
     } else if (result.created >= maxNew) {
       result.deferred += 1;
@@ -200,7 +215,7 @@ async function reconcile({ findings, token, label, closeResolved, maxNew, runUrl
   if (closeResolved) {
     const live = new Set(findings.map((f) => f.key));
     for (const [key, story] of managed) {
-      if (live.has(key) || done.has(story.workflow_state_id)) continue;
+      if (live.has(key)) continue;
       const workflow = (workflows || []).find((w) => w.id === story.workflow_id) || (workflows || [])[0];
       const doneState = (workflow?.states || []).find((s) => s.type === "done");
       if (!doneState) continue;
@@ -236,13 +251,13 @@ async function main() {
 
   console.log(
     `${result.outstanding} outstanding; created ${result.created}, updated ${result.updated}, ` +
-      `unchanged ${result.unchanged}, reopened ${result.reopened}, closed ${result.closed}, deferred ${result.deferred}`,
+      `unchanged ${result.unchanged}, commented ${result.commented}, closed ${result.closed}, deferred ${result.deferred}`,
   );
   if (result.deferred) {
     console.log(`::warning::${result.deferred} new finding(s) held back; the next run files them.`);
   }
   if (process.env.GITHUB_OUTPUT) {
-    const counts = ["outstanding", "created", "updated", "unchanged", "reopened", "closed", "deferred"];
+    const counts = ["outstanding", "created", "updated", "unchanged", "commented", "closed", "deferred"];
     fs.appendFileSync(process.env.GITHUB_OUTPUT, counts.map((name) => `${name}=${result[name]}\n`).join(""));
   }
 }

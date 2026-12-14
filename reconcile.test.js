@@ -150,12 +150,51 @@ describe("reconcile", () => {
     expect(patched(calls).find((c) => c.url.endsWith("/stories/2")).body.workflow_state_id).toBe(12);
   });
 
-  test("a finding that comes back reopens its story instead of duplicating it", async () => {
-    const { fetchImpl, calls } = fakeApi([story(1, "a", { workflow_state_id: 12 })]);
+  test("a finding that outlives its completed story gets a new story, and the completed one is left alone", async () => {
+    const { fetchImpl, calls } = fakeApi([story(1, "a", { workflow_state_id: 12, name: "Security: a 1.0" })]);
     const result = await reconcile({ ...base, findings: [finding("a")], fetchImpl });
-    expect(result).toMatchObject({ reopened: 1, created: 0 });
-    expect(patched(calls)[0].body).toMatchObject({ workflow_state_id: 10, iteration_id: 5487 });
-    expect(created(calls)).toHaveLength(0);
+    expect(result).toMatchObject({ created: 1, updated: 0 });
+    expect(created(calls)[0].body).toMatchObject({ external_id: "security:a", workflow_state_id: 10, iteration_id: 5487 });
+    expect(calls.filter((c) => c.url.includes("/stories/1"))).toHaveLength(0);
+  });
+
+  test("the new story is the finding's story on later runs, not the completed one", async () => {
+    const { fetchImpl, calls } = fakeApi([story(2, "a"), story(1, "a", { workflow_state_id: 12, name: "Security: a 1.0" })]);
+    const result = await reconcile({ ...base, findings: [finding("a")], fetchImpl });
+    expect(result).toMatchObject({ created: 0, unchanged: 1 });
+    expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  test("a rewrite of a started story leaves a comment naming the old and new title", async () => {
+    const { fetchImpl, calls } = fakeApi([story(1, "a", { workflow_state_id: 11, name: "Security: a 1.0" })]);
+    const result = await reconcile({ ...base, runUrl: "https://run/1", findings: [finding("a")], fetchImpl });
+    expect(result).toMatchObject({ updated: 1, commented: 1 });
+    const comment = calls.find((c) => c.method === "POST" && c.url.endsWith("/stories/1/comments"));
+    expect(comment.body.text).toContain('"Security: a 1.0" → "Security: a"');
+    expect(comment.body.text).toContain("https://run/1");
+  });
+
+  test("a rewrite of a story with a pull request leaves a comment, even before it is started", async () => {
+    const { fetchImpl, calls } = fakeApi([
+      story(1, "a", { pull_requests: [{ id: 3 }], description: renderDescription(finding("a", "old")) }),
+    ]);
+    const result = await reconcile({ ...base, findings: [finding("a", "new")], fetchImpl });
+    expect(result).toMatchObject({ updated: 1, commented: 1 });
+    expect(calls.find((c) => c.url.endsWith("/stories/1/comments")).body.text).toContain("The description changed.");
+  });
+
+  test("a rewrite of an untouched story leaves no comment", async () => {
+    const { fetchImpl, calls } = fakeApi([story(1, "a", { name: "Security: a 1.0", pull_requests: [] })]);
+    const result = await reconcile({ ...base, findings: [finding("a")], fetchImpl });
+    expect(result).toMatchObject({ updated: 1, commented: 0 });
+    expect(calls.some((c) => c.url.endsWith("/comments"))).toBe(false);
+  });
+
+  test("an unchanged started story is not commented on", async () => {
+    const { fetchImpl, calls } = fakeApi([story(1, "a", { workflow_state_id: 11, pull_requests: [{ id: 3 }] })]);
+    const result = await reconcile({ ...base, findings: [finding("a")], fetchImpl });
+    expect(result).toMatchObject({ unchanged: 1, commented: 0 });
+    expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0);
   });
 
   test("an already-done story is not closed again", async () => {
