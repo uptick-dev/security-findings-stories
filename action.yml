@@ -1,9 +1,10 @@
 name: Security findings to Shortcut stories
 description: >-
   Track each outstanding security finding as its own Shortcut story: created
-  when the finding appears, kept current while it persists, reopened if it
-  comes back, and moved to done once it is resolved. Takes a JSONL file of
-  findings so any scanner can feed it.
+  when the finding appears, kept current while it persists, and moved to done
+  once it is resolved. A completed story is never rewritten: a finding that
+  outlives it gets a new story. Takes a JSONL file of findings so any scanner
+  can feed it.
 
 inputs:
   findings:
@@ -55,9 +56,9 @@ outputs:
   updated:
     description: Number of stories whose title or description this run refreshed.
     value: ${{ steps.sync.outputs.updated }}
-  reopened:
-    description: Number of done stories moved back because the finding returned.
-    value: ${{ steps.sync.outputs.reopened }}
+  commented:
+    description: Number of refreshed stories that were started or had a pull request, and so got a comment about the change.
+    value: ${{ steps.sync.outputs.commented }}
   closed:
     description: Number of stories moved to done because the finding is gone.
     value: ${{ steps.sync.outputs.closed }}

@@ -2,8 +2,9 @@
 
 Tracks each outstanding security finding as its own Shortcut story. One
 advisory is one unit of work, so it gets one story: created when the finding
-appears, kept current while it persists, reopened if it comes back after being
-closed, and moved to done once it is resolved.
+appears, kept current while it persists, and moved to done once it is resolved.
+A completed story is never rewritten or reopened: a finding that is still
+reported, or comes back, gets a new story.
 
 It takes a JSONL file of findings, so any scanner can feed it. The
 `uptick-dev/*-findings` actions emit that format:
@@ -64,7 +65,7 @@ It takes a JSONL file of findings, so any scanner can feed it. The
 
 ## Outputs
 
-`outstanding`, `created`, `updated`, `reopened`, `closed`, `deferred`: counts
+`outstanding`, `created`, `updated`, `commented`, `closed`, `deferred`: counts
 from the run. The action does not fail on outstanding findings; the caller
 decides, as in the example above.
 
@@ -75,6 +76,14 @@ that changes with a version or severity does not orphan its story. A duplicated
 key in the findings is an error rather than something to deduplicate, because
 it would mistrack every later run. Each story's description is rewritten below
 a marker only when the finding's text changes, so a quiet day touches nothing.
+
+Only a story that is not completed is matched. Once a story is done it keeps the
+title, description and pull request it was closed with, and a finding that is
+still reported on the next run gets a new story with the same `external_id`.
+
+When a title or description changes on a story that is already started, or that
+has a pull request attached, the action also adds a comment with the old and new
+title, so the person working on it knows the text moved.
 
 ## Development
 
