@@ -174,25 +174,28 @@ async function reconcile({ findings, token, label, closeResolved, maxNew, runUrl
   for (const finding of findings) {
     const description = renderDescription(finding, runUrl);
     const existing = managed.get(finding.key);
+    // The label listing leaves description out, and comparing against a missing one would rewrite every story on every run.
+    let current = existing ? await api(fetchImpl, token, "GET", `/stories/${existing.id}`) : null;
+    // The listing is a snapshot, so a story completed since then is left alone like any other completed story.
+    if (current && done.has(current.workflow_state_id)) current = null;
 
-    if (existing) {
-      // The label listing leaves description out, and comparing against a missing one would rewrite every story on every run.
-      const current = await api(fetchImpl, token, "GET", `/stories/${existing.id}`);
+    if (current) {
       const patch = {};
       if (canonical(current.description) !== canonical(description)) patch.description = description;
       if (current.name !== finding.title) patch.name = finding.title;
       if (Object.keys(patch).length === 0) {
         result.unchanged += 1;
       } else {
-        await api(fetchImpl, token, "PUT", `/stories/${existing.id}`, patch);
-        result.updated += 1;
         // Someone has started on the old text, or opened a pull request against it.
+        // The comment goes first: if it fails, the story still differs and the next run tries both again.
         if (started.has(current.workflow_state_id) || (current.pull_requests || []).length > 0) {
-          await api(fetchImpl, token, "POST", `/stories/${existing.id}/comments`, {
+          await api(fetchImpl, token, "POST", `/stories/${current.id}/comments`, {
             text: changeComment(current, patch, runUrl),
           });
           result.commented += 1;
         }
+        await api(fetchImpl, token, "PUT", `/stories/${current.id}`, patch);
+        result.updated += 1;
       }
     } else if (result.created >= maxNew) {
       result.deferred += 1;

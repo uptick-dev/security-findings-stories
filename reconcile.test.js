@@ -174,6 +174,29 @@ describe("reconcile", () => {
     expect(comment.body.text).toContain("https://run/1");
   });
 
+  test("a story completed after it was listed is left alone, and the finding gets a new story", async () => {
+    const { fetchImpl: inner, calls } = fakeApi([story(1, "a", { name: "Security: a 1.0" })]);
+    const fetchImpl = async (url, options) => {
+      const response = await inner(url, options);
+      if (options.method !== "GET" || !url.endsWith("/stories/1")) return response;
+      const completed = { ...(await response.json()), workflow_state_id: 12 };
+      return { ...response, json: async () => completed };
+    };
+    const result = await reconcile({ ...base, findings: [finding("a")], fetchImpl });
+    expect(result).toMatchObject({ created: 1, updated: 0, closed: 0 });
+    expect(calls.filter((c) => c.method !== "GET" && c.url.includes("/stories/1"))).toHaveLength(0);
+  });
+
+  test("the comment is posted before the rewrite, so a failed comment leaves the rewrite to be retried", async () => {
+    const { fetchImpl: inner, calls } = fakeApi([story(1, "a", { workflow_state_id: 11, name: "Security: a 1.0" })]);
+    const fetchImpl = async (url, options) => {
+      if (url.endsWith("/comments")) return { ok: false, status: 503, json: async () => ({}), text: async () => "unavailable" };
+      return inner(url, options);
+    };
+    await expect(reconcile({ ...base, findings: [finding("a")], fetchImpl })).rejects.toThrow(/503/);
+    expect(patched(calls)).toHaveLength(0);
+  });
+
   test("a rewrite of a story with a pull request leaves a comment, even before it is started", async () => {
     const { fetchImpl, calls } = fakeApi([
       story(1, "a", { pull_requests: [{ id: 3 }], description: renderDescription(finding("a", "old")) }),
